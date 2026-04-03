@@ -14,6 +14,10 @@ class MigrationApp(tk.Tk):
         self.title("MySQL Migration Manager")
         self.geometry("1280x820")
         self.minsize(1024, 680)
+        try:
+            self.state("zoomed")
+        except tk.TclError:
+            self.attributes("-fullscreen", True)
 
         self.style = ttk.Style()
         self.style.theme_use("clam")

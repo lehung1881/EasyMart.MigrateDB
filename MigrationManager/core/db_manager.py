@@ -1,6 +1,6 @@
 ﻿from __future__ import annotations
 
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 import hashlib
 import time
 
@@ -27,30 +27,62 @@ class DBManager:
                 connection_timeout=5,
             )
             conn.close()
-            return True, "Connected successfully"
+            return True, "Kết nối thành công"
         except Error as e:
-            return False, f"Connection error: {e}"
+            return False, f"Lỗi kết nối: {e}"
 
-    def get_databases(self, filter_text: str = "") -> List[str]:
+    def get_tenant_databases(self, master_database: str, filter_text: str = "") -> List[Dict[str, Any]]:
+        if not master_database:
+            return []
+
         try:
-            conn = mysql.connector.connect(
-                host=self.host,
-                port=self.port,
-                user=self.user,
-                password=self.password,
+            conn = self.get_connection(master_database)
+            cursor = conn.cursor(dictionary=True)
+            sql = (
+                "SELECT DatabaseID, TenantID, Server, Port, `Database`, UserID, Password, "
+                "VersionDB, Env, Status, CreatedDate "
+                "FROM tenant_database"
             )
-            cursor = conn.cursor()
-            cursor.execute("SHOW DATABASES")
-            system_dbs = {"information_schema", "mysql", "performance_schema", "sys"}
-            databases = [row[0] for row in cursor.fetchall() if row[0] not in system_dbs]
+            params: tuple[Any, ...] = ()
             if filter_text:
-                ft = filter_text.lower()
-                databases = [db for db in databases if ft in db.lower()]
+                sql += " WHERE `Database` LIKE %s OR TenantID LIKE %s OR Env LIKE %s"
+                keyword = f"%{filter_text}%"
+                params = (keyword, keyword, keyword)
+
+            sql += " ORDER BY CreatedDate DESC"
+            cursor.execute(sql, params)
+            rows = cursor.fetchall() or []
             cursor.close()
             conn.close()
-            return sorted(databases)
+            return rows
         except Error:
             return []
+
+    def update_tenant_version(self, master_database: str, tenant_database_name: str, version: str) -> Tuple[bool, str]:
+        if not master_database or not tenant_database_name or not version:
+            return False, "Thiếu dữ liệu đầu vào"
+
+        try:
+            conn = self.get_connection(master_database)
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                UPDATE tenant_database
+                SET VersionDB = %s
+                WHERE `Database` = %s
+                """,
+                (version, tenant_database_name),
+            )
+            conn.commit()
+            affected = cursor.rowcount
+            cursor.close()
+            conn.close()
+
+            if affected <= 0:
+                return False, f"Không cập nhật được tenant '{tenant_database_name}'"
+            return True, "Đã cập nhật VersionDB"
+        except Error as e:
+            return False, str(e)
 
     def get_connection(self, database: str):
         return mysql.connector.connect(
@@ -59,25 +91,45 @@ class DBManager:
             user=self.user,
             password=self.password,
             database=database,
+            consume_results=True,
+            use_pure=True,
         )
 
     def ensure_migration_table(self, database: str):
         conn = self.get_connection(database)
         cursor = conn.cursor()
+
         cursor.execute(
             """
-            CREATE TABLE IF NOT EXISTS __migration_history (
+            CREATE TABLE IF NOT EXISTS migration_history (
                 id INT AUTO_INCREMENT PRIMARY KEY,
                 version VARCHAR(255) NOT NULL,
-                filename VARCHAR(500) NOT NULL,
+                type_update VARCHAR(100) NOT NULL,
                 applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 checksum VARCHAR(64),
                 execution_time_ms INT,
                 status ENUM('SUCCESS', 'FAILED') DEFAULT 'SUCCESS',
-                UNIQUE KEY uk_version (version)
+                message_log TEXT,
+                INDEX idx_version (version),
+                INDEX idx_applied_at (applied_at)
             )
             """
         )
+        # Keep schema aligned with latest requirements.
+        try:
+            cursor.execute("ALTER TABLE migration_history DROP COLUMN filename")
+        except Error:
+            pass
+        try:
+            cursor.execute(
+                """
+                ALTER TABLE migration_history
+                ADD COLUMN type_update VARCHAR(100) NOT NULL DEFAULT 'CustomerMigration'
+                """
+            )
+        except Error:
+            pass
+
         conn.commit()
         cursor.close()
         conn.close()
@@ -86,10 +138,10 @@ class DBManager:
         try:
             self.ensure_migration_table(database)
             conn = self.get_connection(database)
-            cursor = conn.cursor()
+            cursor = conn.cursor(buffered=True)
             cursor.execute(
                 """
-                SELECT version FROM __migration_history
+                SELECT version FROM migration_history
                 WHERE status = 'SUCCESS'
                 ORDER BY id DESC LIMIT 1
                 """
@@ -101,104 +153,122 @@ class DBManager:
         except Error:
             return "ERROR"
 
-    def get_applied_versions(self, database: str) -> List[str]:
+    def get_migration_logs(self, database: str, from_date: str = "", to_date: str = "") -> List[Dict[str, Any]]:
+        try:
+            self.ensure_migration_table(database)
+            conn = self.get_connection(database)
+            cursor = conn.cursor(dictionary=True)
+            sql = """
+                SELECT id, version, type_update, applied_at, status, message_log, execution_time_ms
+                FROM migration_history
+            """
+            conditions = []
+            params: list[Any] = []
+            if from_date:
+                conditions.append("DATE(applied_at) >= %s")
+                params.append(from_date)
+            if to_date:
+                conditions.append("DATE(applied_at) <= %s")
+                params.append(to_date)
+            if conditions:
+                sql += " WHERE " + " AND ".join(conditions)
+            sql += " ORDER BY id DESC"
+            cursor.execute(sql, tuple(params))
+            rows = cursor.fetchall() or []
+            cursor.close()
+            conn.close()
+            return rows
+        except Error:
+            return []
+
+    def delete_migration_logs(self, database: str, from_date: str = "", to_date: str = "") -> Tuple[bool, str, int]:
+        if not from_date and not to_date:
+            return False, "Thiếu khoảng thời gian", 0
         try:
             self.ensure_migration_table(database)
             conn = self.get_connection(database)
             cursor = conn.cursor()
-            cursor.execute(
-                """
-                SELECT version FROM __migration_history
-                WHERE status = 'SUCCESS'
-                ORDER BY id ASC
-                """
-            )
-            versions = [row[0] for row in cursor.fetchall()]
+            sql = "DELETE FROM migration_history"
+            conditions = []
+            params: list[Any] = []
+            if from_date:
+                conditions.append("DATE(applied_at) >= %s")
+                params.append(from_date)
+            if to_date:
+                conditions.append("DATE(applied_at) <= %s")
+                params.append(to_date)
+            if conditions:
+                sql += " WHERE " + " AND ".join(conditions)
+            cursor.execute(sql, tuple(params))
+            affected = cursor.rowcount
+            conn.commit()
             cursor.close()
             conn.close()
-            return versions
-        except Error:
-            return []
+            return True, "OK", affected
+        except Error as e:
+            return False, str(e), 0
 
-    def execute_migration(self, database: str, version: str, filename: str, sql_content: str) -> Tuple[bool, str, int]:
-        checksum = hashlib.md5(sql_content.encode("utf-8")).hexdigest()
+    def write_migration_log(
+        self,
+        master_database: str,
+        version: str,
+        type_update: str,
+        status: str,
+        message_log: str,
+        execution_time_ms: int,
+        checksum: str = "",
+    ) -> Tuple[bool, str]:
+        try:
+            self.ensure_migration_table(master_database)
+            conn = self.get_connection(master_database)
+            cursor = conn.cursor(buffered=True)
+            cursor.execute(
+                """
+                INSERT INTO migration_history
+                    (version, type_update, checksum, execution_time_ms, status, message_log)
+                VALUES (%s, %s, %s, %s, %s, %s)
+                """,
+                (version, type_update, checksum, execution_time_ms, status, message_log),
+            )
+            conn.commit()
+            cursor.close()
+            conn.close()
+            return True, "OK"
+        except Error as e:
+            return False, str(e)
+
+    def execute_migration(self, database: str, version: str, filename: str, sql_content: str) -> int:
         start = time.time()
+        conn = None
 
         try:
+            if not sql_content or not sql_content.strip():
+                # File rỗng: bỏ qua, coi như chạy thành công (no-op).
+                return 0
+
             self.ensure_migration_table(database)
             conn = self.get_connection(database)
             conn.start_transaction()
             cursor = conn.cursor()
 
-            # Keep parser simple but stable for typical migration scripts.
-            statements = [s.strip() for s in sql_content.split(";") if s.strip()]
-            for stmt in statements:
-                cursor.execute(stmt)
+            # Execute whole SQL content as multi-statements (no manual split by ';').
+            # Some mysql-connector versions do not support `multi=` on cursor.execute,
+            # so we use connection-level iterator API.
+            for result in conn.cmd_query_iter(sql_content):
+                # Result set packets include `columns`; consume all rows to clear state.
+                if isinstance(result, dict) and "columns" in result:
+                    conn.get_rows()
 
             elapsed_ms = int((time.time() - start) * 1000)
-            cursor.execute(
-                """
-                INSERT INTO __migration_history
-                    (version, filename, checksum, execution_time_ms, status)
-                VALUES (%s, %s, %s, %s, 'SUCCESS')
-                """,
-                (version, filename, checksum, elapsed_ms),
-            )
-
             conn.commit()
             cursor.close()
             conn.close()
-            return True, "OK", elapsed_ms
+            return elapsed_ms
 
-        except Error as e:
-            elapsed_ms = int((time.time() - start) * 1000)
-            try:
-                conn.rollback()
-            except Exception:
-                pass
-
-            try:
-                conn2 = self.get_connection(database)
-                cur2 = conn2.cursor()
-                self.ensure_migration_table(database)
-                cur2.execute(
-                    """
-                    INSERT IGNORE INTO __migration_history
-                        (version, filename, checksum, execution_time_ms, status)
-                    VALUES (%s, %s, %s, %s, 'FAILED')
-                    """,
-                    (version, filename, checksum, elapsed_ms),
-                )
-                conn2.commit()
-                cur2.close()
-                conn2.close()
-            except Exception:
-                pass
-            return False, str(e), elapsed_ms
-
-    def rollback_last(self, database: str) -> Tuple[bool, str]:
-        try:
-            self.ensure_migration_table(database)
-            conn = self.get_connection(database)
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                SELECT id, version, filename FROM __migration_history
-                WHERE status = 'SUCCESS'
-                ORDER BY id DESC LIMIT 1
-                """
-            )
-            row = cursor.fetchone()
-            if not row:
-                cursor.close()
-                conn.close()
-                return False, "No successful migration to rollback"
-
-            mid, version, filename = row
-            cursor.execute("DELETE FROM __migration_history WHERE id = %s", (mid,))
-            conn.commit()
-            cursor.close()
-            conn.close()
-            return True, f"Rolled back {version} ({filename})"
-        except Error as e:
-            return False, str(e)
+        except Exception:
+            # try:
+            #     if conn is not None:
+            #         conn.rollback()
+            # except Exception:
+            #     pass
+            raise

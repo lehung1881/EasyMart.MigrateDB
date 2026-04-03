@@ -1,4 +1,4 @@
-import json
+﻿import json
 import os
 
 CONFIG_FILE = "migration_config.json"
@@ -8,6 +8,7 @@ DEFAULT_CONFIG = {
     "port": "3306",
     "user": "root",
     "password": "",
+    "master_database": "",
     "migration_folder": "",
 }
 

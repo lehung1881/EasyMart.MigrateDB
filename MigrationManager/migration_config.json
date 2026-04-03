@@ -3,5 +3,6 @@
   "port": "3306",
   "user": "lvhung",
   "password": "12345678@Abc",
-  "migration_folder": ""
+  "master_database": "master_database",
+  "migration_folder": "E:/WorkspaceV2/EasyMartCode/EasyMart.MigrateDB/Scripts"
 }
