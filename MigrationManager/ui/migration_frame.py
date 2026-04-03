@@ -68,7 +68,7 @@ class MigrationFrame(ttk.LabelFrame):
         self.file_tree.heading("view", text="View")
 
         self.file_tree.column("sel", width=60, anchor=tk.CENTER, stretch=False)
-        self.file_tree.column("filename", width=520, anchor=tk.W)
+        self.file_tree.column("filename", width=400, anchor=tk.W)
         self.file_tree.column("view", width=70, anchor=tk.CENTER, stretch=False)
 
         scroll = ttk.Scrollbar(list_frame, orient=tk.VERTICAL, command=self.file_tree.yview)

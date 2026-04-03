@@ -9,7 +9,6 @@ class ConnectionFrame(ttk.LabelFrame):
     def __init__(self, parent, app):
         super().__init__(parent, text="Connection Settings", padding=10)
         self.app = app
-        self.show_password = False
 
         config = load_config()
 
@@ -34,18 +33,15 @@ class ConnectionFrame(ttk.LabelFrame):
         ttk.Label(row1, text="Password:").pack(side=tk.LEFT, padx=(0, 4))
         self.txt_password = ttk.Entry(row1, width=18, show="*")
         self.txt_password.insert(0, config.get("password", ""))
-        self.txt_password.pack(side=tk.LEFT, padx=(0, 4))
+        self.txt_password.pack(side=tk.LEFT, padx=(0, 12))
 
-        self.btn_toggle_pass = ttk.Button(row1, text="Show", width=6, command=self._toggle_password)
-        self.btn_toggle_pass.pack(side=tk.LEFT, padx=(0, 12))
+        ttk.Label(row1, text="Master database:").pack(side=tk.LEFT, padx=(0, 4))
+        self.txt_master_db = ttk.Entry(row1, width=28)
+        self.txt_master_db.insert(0, config.get("master_database", ""))
+        self.txt_master_db.pack(side=tk.LEFT, padx=(0, 12))
 
         row2 = ttk.Frame(self)
         row2.pack(fill=tk.X, pady=(0, 6))
-
-        ttk.Label(row2, text="Master database:").pack(side=tk.LEFT, padx=(0, 4))
-        self.txt_master_db = ttk.Entry(row2, width=28)
-        self.txt_master_db.insert(0, config.get("master_database", ""))
-        self.txt_master_db.pack(side=tk.LEFT, padx=(0, 12))
 
         ttk.Label(row2, text="Migration Root Folder:").pack(side=tk.LEFT, padx=(0, 4))
         self.txt_folder = ttk.Entry(row2, width=36)
@@ -56,11 +52,6 @@ class ConnectionFrame(ttk.LabelFrame):
 
         ttk.Button(row2, text="Test Connection", command=self._test_connection).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(row2, text="Save Config", command=self._save_config).pack(side=tk.LEFT, padx=(0, 6))
-
-    def _toggle_password(self):
-        self.show_password = not self.show_password
-        self.txt_password.config(show="" if self.show_password else "*")
-        self.btn_toggle_pass.config(text="Hide" if self.show_password else "Show")
 
     def _browse_folder(self):
         folder = filedialog.askdirectory(title="Select Migration Folder")
