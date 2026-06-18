@@ -1,0 +1,8 @@
+{
+  "host": "localhost",
+  "port": "3306",
+  "user": "lvhung",
+  "password": "12345678@Abc",
+  "master_database": "master_database",
+  "migration_folder": "E:/WorkspaceV2/EasyMartCode/EasyMart.MigrateDB/Scripts"
+}
